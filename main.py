@@ -1,29 +1,31 @@
 import pickle
 from fastapi import FastAPI, Depends, HTTPException
-from pydantic import BaseModel, conint
+from pydantic import BaseModel, validator
 from datetime import datetime
 import database  # Your database.py file
-import auth      # Your auth.py for authentication
+import auth  # Your auth.py for authentication
+from fastapi.middleware.cors import CORSMiddleware
 
+app = FastAPI()
 
-# Load model on startup
+# Enable CORS for your React frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],  # React frontend URL
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Load ML model on startup
 with open('model/stress_model.pkl', 'rb') as f:
     model = pickle.load(f)
 
-app = FastAPI()
+# Initialize database
 database.init_db()
 
 
 # Pydantic models
-class StressFeatures(BaseModel):
-    heart_rate: float
-    activity_level: float
-    sleep_hours: float
-    mood_score: float
-
-
-from pydantic import BaseModel, validator
-from datetime import datetime
 
 class MoodEntry(BaseModel):
     user_id: int
@@ -41,7 +43,6 @@ class MoodEntry(BaseModel):
         if not (0 <= v <= 10):
             raise ValueError('mood_score must be between 0 and 10')
         return v
-
 
 
 class WearableDataEntry(BaseModel):
@@ -63,7 +64,8 @@ def add_mood(entry: MoodEntry, user=Depends(auth.get_current_user), conn=Depends
         cursor = conn.cursor()
         cursor.execute(
             'INSERT INTO mood_data (timestamp, user_id, mood_score) VALUES (?, ?, ?)',
-            (entry.timestamp.isoformat(), user["user_id"], entry.mood_score))
+            (entry.timestamp.isoformat(), user["user_id"], entry.mood_score)
+        )
         conn.commit()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
@@ -77,25 +79,26 @@ def add_wearable_data(entry: WearableDataEntry, conn=Depends(database.get_db)):
         cursor = conn.cursor()
         cursor.execute(
             'INSERT INTO wearable_data (timestamp, heart_rate, activity_level, sleep_hours) VALUES (?, ?, ?, ?)',
-            (entry.timestamp.isoformat(), entry.heart_rate, entry.activity_level, entry.sleep_hours))
+            (entry.timestamp.isoformat(), entry.heart_rate, entry.activity_level, entry.sleep_hours)
+        )
         conn.commit()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
     return {"status": "Wearable data logged successfully to DB"}
 
 
-# Prediction endpoint using user ID to fetch latest data, protected with auth
+# Prediction endpoint using user ID, protected with auth
 @app.get("/predict-stress/{user_id}")
 def predict_stress(user_id: int, user=Depends(auth.get_current_user), conn=Depends(database.get_db)):
     cursor = conn.cursor()
-
     cursor.execute(
-        'SELECT heart_rate, activity_level, sleep_hours FROM wearable_data ORDER BY timestamp DESC LIMIT 1')
+        'SELECT heart_rate, activity_level, sleep_hours FROM wearable_data ORDER BY timestamp DESC LIMIT 1'
+    )
     wearable = cursor.fetchone()
-
     cursor.execute(
         'SELECT mood_score FROM mood_data WHERE user_id = ? ORDER BY timestamp DESC LIMIT 1',
-        (user_id,))
+        (user_id,)
+    )
     mood = cursor.fetchone()
 
     if not wearable or not mood:
@@ -106,10 +109,9 @@ def predict_stress(user_id: int, user=Depends(auth.get_current_user), conn=Depen
     levels = {0: "Low", 1: "Moderate", 2: "High"}
 
     return {"prediction": levels[pred]}
-@app.get("/recommendations")
-def get_recommendations():
-    # For now, a fixed example recommendation
-    return {"recommendation": "Try deep breathing exercises for 5 minutes."}
+
+
+# Recommendation helper function
 def generate_recommendation(level: str) -> str:
     if level == "High":
         return "Try deep breathing exercises for 5 minutes."
@@ -117,23 +119,20 @@ def generate_recommendation(level: str) -> str:
         return "Consider a short walk or meditation."
     else:
         return "Great job keeping stress low! Keep it up."
-from fastapi import Depends, HTTPException
 
+
+# Protected recommendation endpoint
 @app.get("/recommendations")
 def recommendations(user=Depends(auth.get_current_user), conn=Depends(database.get_db)):
     cursor = conn.cursor()
-
-    cursor.execute('''
-        SELECT heart_rate, activity_level, sleep_hours FROM wearable_data
-        ORDER BY timestamp DESC LIMIT 1
-    ''')
+    cursor.execute(
+        'SELECT heart_rate, activity_level, sleep_hours FROM wearable_data ORDER BY timestamp DESC LIMIT 1'
+    )
     wearable = cursor.fetchone()
-
-    cursor.execute('''
-        SELECT mood_score FROM mood_data
-        WHERE user_id = ?
-        ORDER BY timestamp DESC LIMIT 1
-    ''', (user["user_id"],))
+    cursor.execute(
+        'SELECT mood_score FROM mood_data WHERE user_id = ? ORDER BY timestamp DESC LIMIT 1',
+        (user["user_id"],)
+    )
     mood = cursor.fetchone()
 
     if not wearable or not mood:
@@ -143,7 +142,6 @@ def recommendations(user=Depends(auth.get_current_user), conn=Depends(database.g
     pred = model.predict(X)[0]
     levels = {0: "Low", 1: "Moderate", 2: "High"}
     stress_level = levels[pred]
-
     recommendation = generate_recommendation(stress_level)
 
     return {"stress_level": stress_level, "recommendation": recommendation}
